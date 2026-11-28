@@ -5,7 +5,7 @@
 local Lexer = require("src.lexer.lexer")
 local Parser = require("src.parser.parser")
 local Optimizer = require("src.optimizer.optimizer")
-local CodeGen = require("src.codegen.codegen")
+local Listing = require("src.codegen.codegen")
 local Lua54 = require("src.codegen.lua54")
 
 -- Compiler version
@@ -60,12 +60,12 @@ local function compile_file(input_file, output_file, options)
     local bytecode
     if options.listing then
         print("Phase 4: Instruction Listing...")
-        bytecode = CodeGen.new():generate(ast)
+        bytecode = Listing.generate(ast, input_file)
     else
         print("Phase 4: Lua 5.4 Bytecode Generation...")
         bytecode = Lua54.compile(ast, {
             chunkname = "@" .. input_file,
-            debug_info = debug_info
+            strip = options.strip
         })
     end
 
@@ -93,7 +93,7 @@ local function show_usage()
     print("Options:")
     print("  -o <output>            Specify output file")
     print("  -O <level>             Optimization level (0-2, default: 0)")
-    print("  -g                     Include debug information (local/upvalue names)")
+    print("  -s                     Strip debug information (line numbers, names)")
     print("  -S                     Write a human-readable instruction listing instead")
     print("")
     print("Examples:")
@@ -154,7 +154,10 @@ local function parse_args(args)
                     return
                 end
             elseif arg == "-g" then
+                -- Debug information is included by default (kept for compatibility)
                 options.debug_info = true
+            elseif arg == "-s" then
+                options.strip = true
             elseif arg == "-S" then
                 options.listing = true
             else

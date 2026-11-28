@@ -6,7 +6,7 @@ package.path = "./?.lua;" .. package.path
 local Lexer = require("src.lexer.lexer")
 local Parser = require("src.parser.parser")
 local Optimizer = require("src.optimizer.optimizer")
-local CodeGen = require("src.codegen.codegen")
+local Listing = require("src.codegen.codegen")
 
 local function compile(source, level)
     local ast = Parser.new(Lexer.new(source):tokenize()):parse()
@@ -18,7 +18,7 @@ local function compile(source, level)
             ast = opt:peephole_optimization(ast)
         end
     end
-    return CodeGen.new():generate(ast), ast
+    return Listing.generate(ast), ast
 end
 
 local function read_file(path)
@@ -80,6 +80,16 @@ test("parses elseif, break, tables, indexing and multiple returns", function()
             if q > 1 then break elseif q < 0 then q = 0 else q = q + 1 end
         end
     ]], 2)
+end)
+
+test("dead code: if true keeps locals scoped", function()
+    local _, ast = compile("if true then local x = 1 end", 1)
+    assert(ast.body[1].type == "DoStatement", "expected a do block")
+end)
+
+test("listing shows Lua 5.4 opcodes", function()
+    local listing = compile("local t = {} t:m(1)")
+    assert(listing:find("SELF") and listing:find("NEWTABLE") and listing:find("CALL"))
 end)
 
 test("syntax error is reported", function()

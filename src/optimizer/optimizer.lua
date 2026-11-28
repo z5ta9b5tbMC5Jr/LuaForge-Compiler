@@ -127,28 +127,20 @@ function Optimizer:dead_code_elimination(ast)
     return self:traverse_and_transform(ast, function(node)
         if node.type == "IfStatement" then
             local condition_val = self:get_literal_value(node.condition)
+            local is_nil = self:is_literal(node.condition) and node.condition.value == nil
 
-            if condition_val ~= nil then
+            if condition_val ~= nil or is_nil then
+                -- Keep the branch inside a 'do' block so its locals stay scoped
+                local body
                 if condition_val then
-                    -- Condition is always true, return consequent
-                    return {
-                        type = "Program",
-                        body = node.consequent
-                    }
+                    body = node.consequent
                 else
-                    -- Condition is always false, return alternate or empty
-                    if node.alternate then
-                        return {
-                            type = "Program",
-                            body = node.alternate
-                        }
-                    else
-                        return {
-                            type = "Program",
-                            body = {}
-                        }
-                    end
+                    body = node.alternate or {}
                 end
+                if #body == 0 then
+                    return { type = "Program", body = {} }
+                end
+                return { type = "DoStatement", body = body, line = node.line }
             end
         elseif node.type == "WhileStatement" then
             local condition_val = self:get_literal_value(node.condition)
@@ -164,6 +156,15 @@ function Optimizer:dead_code_elimination(ast)
 
         return node
     end)
+end
+
+-- Wraps multi-value expressions so that replacing "false or f()" by "f()"
+-- still yields exactly one value
+local function single_value(node)
+    if node.type == "FunctionCall" or node.type == "MethodCall" or node.type == "Vararg" then
+        return { type = "Paren", expression = node, line = node.line }
+    end
+    return node
 end
 
 -- Peephole optimization
@@ -186,7 +187,7 @@ function Optimizer:peephole_optimization(ast)
 
                 -- true and X -> X
                 if left_val == true then
-                    return node.right
+                    return single_value(node.right)
                 end
 
             elseif node.operator == "or" then
@@ -204,7 +205,7 @@ function Optimizer:peephole_optimization(ast)
 
                 -- false or X -> X
                 if left_val == false then
-                    return node.right
+                    return single_value(node.right)
                 end
 
             end
