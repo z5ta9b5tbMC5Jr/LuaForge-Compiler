@@ -29,9 +29,22 @@ function Optimizer:constant_folding(ast)
             local left_val = self:get_literal_value(node.left)
             local right_val = self:get_literal_value(node.right)
 
-            if left_val ~= nil and right_val ~= nil then
+            local op = node.operator
+            local lt, rt = type(left_val), type(right_val)
+            local numeric = lt == "number" and rt == "number"
+            local foldable
+            if op == "and" or op == "or" or op == "==" or op == "~=" then
+                foldable = left_val ~= nil and right_val ~= nil
+            elseif op == ".." then
+                foldable = (lt == "string" or lt == "number") and (rt == "string" or rt == "number")
+            elseif op == "<" or op == ">" or op == "<=" or op == ">=" then
+                foldable = numeric or (lt == "string" and rt == "string")
+            else
+                foldable = numeric
+            end
+
+            if foldable then
                 local result = nil
-                local op = node.operator
 
                 if op == "+" then
                     result = left_val + right_val
@@ -44,8 +57,13 @@ function Optimizer:constant_folding(ast)
                         result = left_val / right_val
                     end
                 elseif op == "%" then
+                    -- integer % 0 is a runtime error: leave it to the VM
                     if right_val ~= 0 then
                         result = left_val % right_val
+                    end
+                elseif op == "//" then
+                    if right_val ~= 0 then
+                        result = left_val // right_val
                     end
                 elseif op == "^" then
                     result = left_val ^ right_val
@@ -85,7 +103,7 @@ function Optimizer:constant_folding(ast)
                 local op = node.operator
 
                 if op == "-" then
-                    result = -operand_val
+                    if type(operand_val) == "number" then result = -operand_val end
                 elseif op == "not" then
                     result = not operand_val
                 end
@@ -171,19 +189,6 @@ function Optimizer:peephole_optimization(ast)
                     return node.right
                 end
 
-                -- X and false -> false
-                if right_val == false then
-                    return {
-                        type = "Literal",
-                        value = false,
-                        raw = "false"
-                    }
-                end
-
-                -- X and true -> X
-                if right_val == true then
-                    return node.left
-                end
             elseif node.operator == "or" then
                 local left_val = self:get_literal_value(node.left)
                 local right_val = self:get_literal_value(node.right)
@@ -202,67 +207,11 @@ function Optimizer:peephole_optimization(ast)
                     return node.right
                 end
 
-                -- X or true -> true
-                if right_val == true then
-                    return {
-                        type = "Literal",
-                        value = true,
-                        raw = "true"
-                    }
-                end
-
-                -- X or false -> X
-                if right_val == false then
-                    return node.left
-                end
             end
 
-            -- Arithmetic optimizations
-            if node.operator == "+" then
-                local left_val = self:get_literal_value(node.left)
-                local right_val = self:get_literal_value(node.right)
-
-                -- X + 0 -> X
-                if right_val == 0 then
-                    return node.left
-                end
-
-                -- 0 + X -> X
-                if left_val == 0 then
-                    return node.right
-                end
-            elseif node.operator == "*" then
-                local left_val = self:get_literal_value(node.left)
-                local right_val = self:get_literal_value(node.right)
-
-                -- X * 0 -> 0
-                if right_val == 0 then
-                    return {
-                        type = "Literal",
-                        value = 0,
-                        raw = "0"
-                    }
-                end
-
-                -- 0 * X -> 0
-                if left_val == 0 then
-                    return {
-                        type = "Literal",
-                        value = 0,
-                        raw = "0"
-                    }
-                end
-
-                -- X * 1 -> X
-                if right_val == 1 then
-                    return node.left
-                end
-
-                -- 1 * X -> X
-                if left_val == 1 then
-                    return node.right
-                end
-            end
+            -- Note: identities such as "x + 0 -> x" or "x * 0 -> 0" are not applied,
+            -- because they change the result for strings ("5" + 0 == 5), floats
+            -- (inf * 0 is nan) or drop side effects of function calls.
         end
 
         return node

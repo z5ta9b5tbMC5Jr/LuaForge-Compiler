@@ -51,8 +51,10 @@ if b or false then          -- Should be optimized to if b then
 end
 
 -- Unreachable code after return
+-- (Lua only allows 'return' as the last statement of a block, so the
+-- early return is wrapped in an always-true 'if')
 function test_return()
-    return 42
+    if true then return 42 end
     print("This should be eliminated")  -- Unreachable code
     local unreachable = 10              -- Unreachable code
 end

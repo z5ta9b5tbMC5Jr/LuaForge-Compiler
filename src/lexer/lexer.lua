@@ -225,6 +225,10 @@ function Lexer:tokenize()
             table.insert(tokens, self:create_token(TokenType.OPERATOR, ">=", start_line, start_column))
             self:advance()
             self:advance()
+        elseif char == "/" and self:peek_char() == "/" then
+            table.insert(tokens, self:create_token(TokenType.OPERATOR, "//", start_line, start_column))
+            self:advance()
+            self:advance()
         elseif char == "." and self:peek_char() == "." then
             table.insert(tokens, self:create_token(TokenType.OPERATOR, "..", start_line, start_column))
             self:advance()

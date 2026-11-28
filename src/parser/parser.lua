@@ -89,6 +89,10 @@ function Parser:parse()
         local stmt = self:parseStatement()
         if stmt then
             table.insert(statements, stmt)
+            if stmt.type == ASTNode.RETURN_STATEMENT then
+                self:checkBlockEnd(nil)
+                break
+            end
         end
     end
 
@@ -96,6 +100,15 @@ function Parser:parse()
         type = ASTNode.PROGRAM,
         body = statements
     }
+end
+
+-- 'return' must be the last statement of a block (an optional ';' may follow)
+function Parser:checkBlockEnd(terminators)
+    if self:check("DELIMITER", ";") then self:advance() end
+    local token = self:peek()
+    if token and not (token.type == "KEYWORD" and terminators and terminators[token.value]) then
+        error("'return' must be the last statement in a block (line " .. tostring(token.line) .. ")")
+    end
 end
 
 -- Parse statements until one of the given keywords is reached
@@ -115,6 +128,10 @@ function Parser:parseBlock(...)
         local stmt = self:parseStatement()
         if stmt then
             table.insert(body, stmt)
+            if stmt.type == ASTNode.RETURN_STATEMENT then
+                self:checkBlockEnd(terminators)
+                break
+            end
         end
     end
     return body
@@ -324,7 +341,7 @@ local precedence = {
     ["<"] = 3, [">"] = 3, ["<="] = 3, [">="] = 3, ["~="] = 3, ["=="] = 3,
     [".."] = 4,
     ["+"] = 5, ["-"] = 5,
-    ["*"] = 6, ["/"] = 6, ["%"] = 6,
+    ["*"] = 6, ["/"] = 6, ["%"] = 6, ["//"] = 6,
     ["^"] = 7
 }
 

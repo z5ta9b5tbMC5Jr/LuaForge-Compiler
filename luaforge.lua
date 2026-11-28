@@ -6,6 +6,7 @@ local Lexer = require("src.lexer.lexer")
 local Parser = require("src.parser.parser")
 local Optimizer = require("src.optimizer.optimizer")
 local CodeGen = require("src.codegen.codegen")
+local Lua54 = require("src.codegen.lua54")
 
 -- Compiler version
 local VERSION = "1.0.0"
@@ -56,12 +57,20 @@ local function compile_file(input_file, output_file, options)
     end
     
     -- Phase 4: Code Generation
-    print("Phase 4: Bytecode Generation...")
-    local codegen = CodeGen.new()
-    local bytecode = codegen:generate(ast)
-    
-    -- Write output file
-    local out_file = io.open(output_file, "w")
+    local bytecode
+    if options.listing then
+        print("Phase 4: Instruction Listing...")
+        bytecode = CodeGen.new():generate(ast)
+    else
+        print("Phase 4: Lua 5.4 Bytecode Generation...")
+        bytecode = Lua54.compile(ast, {
+            chunkname = "@" .. input_file,
+            debug_info = debug_info
+        })
+    end
+
+    -- Write output file (binary mode: the chunk is not text)
+    local out_file = io.open(output_file, options.listing and "w" or "wb")
     if not out_file then
         error("Could not create output file: " .. output_file)
     end
@@ -79,12 +88,13 @@ local function show_usage()
     print("Usage: lua luaforge.lua <command> [options]")
     print("")
     print("Commands:")
-    print("  compile <input.lua>     Compile Lua file to bytecode")
+    print("  compile <input.lua>     Compile Lua file to Lua 5.4 bytecode")
     print("")
     print("Options:")
     print("  -o <output>            Specify output file")
     print("  -O <level>             Optimization level (0-2, default: 0)")
-    print("  -g                     Include debug information")
+    print("  -g                     Include debug information (local/upvalue names)")
+    print("  -S                     Write a human-readable instruction listing instead")
     print("")
     print("Examples:")
     print("  lua luaforge.lua compile script.lua")
@@ -112,7 +122,8 @@ local function parse_args(args)
         local output_file = input_file:gsub("%.lua$", ".luac")
         local options = {
             optimization_level = 0,
-            debug_info = false
+            debug_info = false,
+            listing = false
         }
         
         -- Parse options
@@ -144,6 +155,8 @@ local function parse_args(args)
                 end
             elseif arg == "-g" then
                 options.debug_info = true
+            elseif arg == "-S" then
+                options.listing = true
             else
                 print("Error: Unknown option: " .. arg)
                 show_usage()
