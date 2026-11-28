@@ -8,7 +8,7 @@ Um compilador avançado que transforma código Lua em bytecode com otimizações
 - ✅ **Análise Léxica**: Tokenização completa do código Lua
 - ✅ **Análise Sintática**: Construção de AST (Abstract Syntax Tree)
 - ✅ **Otimizações**: Constant folding, dead code elimination, peephole optimization
-- ✅ **Geração de Bytecode**: Conversão para bytecode compatível com Lua
+- ✅ **Geração de Código**: Listagem de instruções no estilo da VM do Lua (texto legível, **não** é bytecode executável pelo `lua`)
 - ✅ **Interface de Linha de Comando**: Compilação com diferentes níveis de otimização
 
 ### Estrutura do Projeto
@@ -39,7 +39,9 @@ LuaForge/
 - Literais (números, strings, booleanos, nil)
 - Chamadas de função
 - Tabelas básicas
-- Comandos return
+- Comandos return (com múltiplos valores)
+- `elseif`, `break`, `local function`, `local a, b = ...`
+- Acesso a tabelas (`t.x`, `t[i]`), operador `#` e tabelas com chaves (`{x = 1, ["y"] = 2}`)
 
 ## Uso
 
@@ -57,6 +59,12 @@ lua luaforge.lua compile input.lua -O 2
 ```bash
 lua luaforge.lua compile input.lua -o output.luac
 ```
+
+### Testes
+```bash
+lua tests/run_tests.lua
+```
+Requer Lua 5.3+ (o gerador usa operadores bit a bit).
 
 ### Opções Disponíveis
 - `-o <arquivo>`: Especifica o arquivo de saída

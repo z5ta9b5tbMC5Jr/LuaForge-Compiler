@@ -15,7 +15,8 @@ local ASTNode = {
     FOR_STATEMENT = "ForStatement",
     RETURN_STATEMENT = "ReturnStatement",
     EXPRESSION_STATEMENT = "ExpressionStatement",
-    
+    BREAK_STATEMENT = "BreakStatement",
+
     -- Expressions
     BINARY_EXPRESSION = "BinaryExpression",
     UNARY_EXPRESSION = "UnaryExpression",
@@ -29,8 +30,16 @@ local ASTNode = {
 Parser.ASTNode = ASTNode
 
 function Parser.new(tokens)
+    -- Newlines are not significant in Lua; drop them (and EOF) before parsing
+    local filtered = {}
+    for _, token in ipairs(tokens) do
+        if token.type ~= "NEWLINE" and token.type ~= "EOF" then
+            table.insert(filtered, token)
+        end
+    end
+
     local parser = {
-        tokens = tokens,
+        tokens = filtered,
         current = 1
     }
     setmetatable(parser, {__index = Parser})
@@ -55,7 +64,7 @@ end
 function Parser:match(...)
     local token = self:peek()
     if not token then return false end
-    
+
     for _, tokenType in ipairs({...}) do
         if token.type == tokenType then
             return true
@@ -75,24 +84,52 @@ end
 
 function Parser:parse()
     local statements = {}
-    
+
     while self:peek() do
         local stmt = self:parseStatement()
         if stmt then
             table.insert(statements, stmt)
         end
     end
-    
+
     return {
         type = ASTNode.PROGRAM,
         body = statements
     }
 end
 
+-- Parse statements until one of the given keywords is reached
+function Parser:parseBlock(...)
+    local terminators = {}
+    for _, kw in ipairs({...}) do terminators[kw] = true end
+
+    local body = {}
+    while true do
+        local token = self:peek()
+        if not token then
+            error("Unexpected end of input: block not closed")
+        end
+        if token.type == "KEYWORD" and terminators[token.value] then
+            break
+        end
+        local stmt = self:parseStatement()
+        if stmt then
+            table.insert(body, stmt)
+        end
+    end
+    return body
+end
+
 function Parser:parseStatement()
     local token = self:peek()
     if not token then return nil end
-    
+
+    -- Optional ';' statement separator
+    if token.type == "DELIMITER" and token.value == ";" then
+        self:advance()
+        return nil
+    end
+
     if token.type == "KEYWORD" then
         if token.value == "function" then
             return self:parseFunctionDeclaration()
@@ -106,14 +143,20 @@ function Parser:parseStatement()
             return self:parseForStatement()
         elseif token.value == "return" then
             return self:parseReturnStatement()
+        elseif token.value == "break" then
+            self:advance()
+            return { type = ASTNode.BREAK_STATEMENT }
         end
     end
-    
+
     -- Try assignment or expression statement
     local expr = self:parseExpression()
-    
+
     -- Check if it's an assignment
-    if self:match("OPERATOR") and self:peek().value == "=" then
+    if self:check("OPERATOR", "=") then
+        if expr.type ~= ASTNode.IDENTIFIER and expr.type ~= ASTNode.MEMBER_EXPRESSION then
+            error("Invalid assignment target")
+        end
         self:advance() -- consume '='
         local value = self:parseExpression()
         return {
@@ -122,7 +165,11 @@ function Parser:parseStatement()
             right = value
         }
     end
-    
+
+    if expr.type ~= ASTNode.FUNCTION_CALL then
+        error("Syntax error: expression is not a statement (" .. tostring(expr.type) .. ")")
+    end
+
     return {
         type = ASTNode.EXPRESSION_STATEMENT,
         expression = expr
@@ -130,33 +177,23 @@ function Parser:parseStatement()
 end
 
 function Parser:parseFunctionDeclaration()
-    self:consume("KEYWORD") -- consume 'function'
-    local name = self:consume("IDENTIFIER").value
-    
-    self:consume("DELIMITER") -- consume '('
-    
+    self:expect("KEYWORD", "function")
+    local name = self:consume("IDENTIFIER", "Expected function name").value
+
+    self:expect("DELIMITER", "(")
     local params = {}
-    while not self:match("DELIMITER") or self:peek().value ~= ")" do
-        local param = self:consume("IDENTIFIER").value
-        table.insert(params, param)
-        
-        if self:match("DELIMITER") and self:peek().value == "," then
+    if not self:check("DELIMITER", ")") then
+        table.insert(params, self:consume("IDENTIFIER", "Expected parameter name").value)
+        while self:check("DELIMITER", ",") do
             self:advance()
+            table.insert(params, self:consume("IDENTIFIER", "Expected parameter name").value)
         end
     end
-    
-    self:consume("DELIMITER") -- consume ')'
-    
-    local body = {}
-    while not (self:match("KEYWORD") and self:peek().value == "end") do
-        local stmt = self:parseStatement()
-        if stmt then
-            table.insert(body, stmt)
-        end
-    end
-    
-    self:consume("KEYWORD") -- consume 'end'
-    
+    self:expect("DELIMITER", ")")
+
+    local body = self:parseBlock("end")
+    self:expect("KEYWORD", "end")
+
     return {
         type = ASTNode.FUNCTION_DECLARATION,
         name = name,
@@ -166,49 +203,52 @@ function Parser:parseFunctionDeclaration()
 end
 
 function Parser:parseVariableDeclaration()
-    self:consume("KEYWORD") -- consume 'local'
-    local name = self:consume("IDENTIFIER").value
-    
-    local init = nil
-    if self:match("OPERATOR") and self:peek().value == "=" then
-        self:advance() -- consume '='
-        init = self:parseExpression()
+    self:expect("KEYWORD", "local")
+
+    if self:check("KEYWORD", "function") then
+        local decl = self:parseFunctionDeclaration()
+        decl.is_local = true
+        return decl
     end
-    
+
+    local names = { self:consume("IDENTIFIER", "Expected variable name").value }
+    while self:check("DELIMITER", ",") do
+        self:advance()
+        table.insert(names, self:consume("IDENTIFIER", "Expected variable name").value)
+    end
+
+    local inits = {}
+    if self:check("OPERATOR", "=") then
+        self:advance() -- consume '='
+        inits = self:parseExpressionList()
+    end
+
     return {
         type = ASTNode.VARIABLE_DECLARATION,
-        name = name,
-        init = init
+        names = names,
+        inits = inits
     }
 end
 
 function Parser:parseIfStatement()
-    self:consume("KEYWORD") -- consume 'if'
+    self:advance() -- consume 'if' or 'elseif'
     local condition = self:parseExpression()
-    self:consume("KEYWORD") -- consume 'then'
-    
-    local consequent = {}
-    while not (self:match("KEYWORD") and (self:peek().value == "else" or self:peek().value == "elseif" or self:peek().value == "end")) do
-        local stmt = self:parseStatement()
-        if stmt then
-            table.insert(consequent, stmt)
-        end
-    end
-    
+    self:expect("KEYWORD", "then")
+
+    local consequent = self:parseBlock("else", "elseif", "end")
+
     local alternate = nil
-    if self:match("KEYWORD") and self:peek().value == "else" then
-        self:advance() -- consume 'else'
-        alternate = {}
-        while not (self:match("KEYWORD") and self:peek().value == "end") do
-            local stmt = self:parseStatement()
-            if stmt then
-                table.insert(alternate, stmt)
-            end
+    if self:check("KEYWORD", "elseif") then
+        -- 'elseif' is a nested if in the else branch; the nested one consumes the shared 'end'
+        alternate = { self:parseIfStatement() }
+    else
+        if self:check("KEYWORD", "else") then
+            self:advance()
+            alternate = self:parseBlock("end")
         end
+        self:expect("KEYWORD", "end")
     end
-    
-    self:consume("KEYWORD") -- consume 'end'
-    
+
     return {
         type = ASTNode.IF_STATEMENT,
         condition = condition,
@@ -220,18 +260,10 @@ end
 function Parser:parseWhileStatement()
     self:consume("KEYWORD") -- consume 'while'
     local condition = self:parseExpression()
-    self:consume("KEYWORD") -- consume 'do'
-    
-    local body = {}
-    while not (self:match("KEYWORD") and self:peek().value == "end") do
-        local stmt = self:parseStatement()
-        if stmt then
-            table.insert(body, stmt)
-        end
-    end
-    
-    self:consume("KEYWORD") -- consume 'end'
-    
+    self:expect("KEYWORD", "do")
+    local body = self:parseBlock("end")
+    self:expect("KEYWORD", "end")
+
     return {
         type = ASTNode.WHILE_STATEMENT,
         condition = condition,
@@ -242,29 +274,21 @@ end
 function Parser:parseForStatement()
     self:consume("KEYWORD") -- consume 'for'
     local variable = self:consume("IDENTIFIER").value
-    self:consume("OPERATOR") -- consume '='
+    self:expect("OPERATOR", "=")
     local start = self:parseExpression()
-    self:consume("DELIMITER") -- consume ','
+    self:expect("DELIMITER", ",")
     local stop = self:parseExpression()
-    
+
     local step = nil
     if self:match("DELIMITER") and self:peek().value == "," then
         self:advance()
         step = self:parseExpression()
     end
-    
-    self:consume("KEYWORD") -- consume 'do'
-    
-    local body = {}
-    while not (self:match("KEYWORD") and self:peek().value == "end") do
-        local stmt = self:parseStatement()
-        if stmt then
-            table.insert(body, stmt)
-        end
-    end
-    
-    self:consume("KEYWORD") -- consume 'end'
-    
+
+    self:expect("KEYWORD", "do")
+    local body = self:parseBlock("end")
+    self:expect("KEYWORD", "end")
+
     return {
         type = ASTNode.FOR_STATEMENT,
         variable = variable,
@@ -276,16 +300,20 @@ function Parser:parseForStatement()
 end
 
 function Parser:parseReturnStatement()
-    self:consume("KEYWORD") -- consume 'return'
-    
-    local value = nil
-    if not (self:match("KEYWORD") and self:peek().value == "end") and self:peek() then
-        value = self:parseExpression()
+    self:expect("KEYWORD", "return")
+
+    local values = {}
+    local token = self:peek()
+    local ends_block = not token
+        or (token.type == "KEYWORD" and (token.value == "end" or token.value == "else" or token.value == "elseif"))
+        or (token.type == "DELIMITER" and token.value == ";")
+    if not ends_block then
+        values = self:parseExpressionList()
     end
-    
+
     return {
         type = ASTNode.RETURN_STATEMENT,
-        value = value
+        values = values
     }
 end
 
@@ -303,19 +331,23 @@ local precedence = {
 function Parser:parseExpression(minPrec)
     minPrec = minPrec or 0
     local left = self:parsePrimary()
-    
+
     while true do
         local token = self:peek()
-        if not token or token.type ~= "OPERATOR" then break end
-        
+        if not token then break end
+        local is_logical = token.type == "KEYWORD" and (token.value == "and" or token.value == "or")
+        if token.type ~= "OPERATOR" and not is_logical then break end
+
         local prec = precedence[token.value]
         if not prec or prec < minPrec then break end
-        
+
         local op = token.value
         self:advance()
-        
-        local right = self:parseExpression(prec + 1)
-        
+
+        -- '^' and '..' are right associative
+        local right_assoc = (op == "^" or op == "..")
+        local right = self:parseExpression(right_assoc and prec or prec + 1)
+
         left = {
             type = ASTNode.BINARY_EXPRESSION,
             operator = op,
@@ -323,116 +355,158 @@ function Parser:parseExpression(minPrec)
             right = right
         }
     end
-    
+
     return left
 end
+
+-- Helper: is the current token the given type/value?
+function Parser:check(tokenType, value)
+    local token = self:peek()
+    return token ~= nil and token.type == tokenType and token.value == value
+end
+
+function Parser:expect(tokenType, value)
+    local token = self:peek()
+    if not token or token.type ~= tokenType or token.value ~= value then
+        local where = token and (" at line " .. tostring(token.line)) or " at end of input"
+        error("Expected '" .. value .. "' but got " ..
+            (token and (token.type .. " (" .. tostring(token.value) .. ")") or "EOF") .. where)
+    end
+    self:advance()
+    return token
+end
+
+-- Parse a comma separated list of expressions
+function Parser:parseExpressionList()
+    local list = { self:parseExpression() }
+    while self:check("DELIMITER", ",") do
+        self:advance()
+        table.insert(list, self:parseExpression())
+    end
+    return list
+end
+
+function Parser:parseCallArguments()
+    self:expect("DELIMITER", "(")
+    local args = {}
+    if not self:check("DELIMITER", ")") then
+        args = self:parseExpressionList()
+    end
+    self:expect("DELIMITER", ")")
+    return args
+end
+
+-- Unary operators bind tighter than every binary operator except '^'
+local UNARY_PRECEDENCE = 7
 
 function Parser:parsePrimary()
     local token = self:peek()
     if not token then
         error("Unexpected end of input")
     end
-    
-    if token.type == "NUMBER" then
+
+    -- Unary operators: -, not, #
+    if (token.type == "OPERATOR" and (token.value == "-" or token.value == "#"))
+        or (token.type == "KEYWORD" and token.value == "not") then
         self:advance()
-        return {
-            type = ASTNode.LITERAL,
-            value = tonumber(token.value),
-            raw = token.value
-        }
-    elseif token.type == "STRING" then
-        self:advance()
-        return {
-            type = ASTNode.LITERAL,
-            value = token.value,
-            raw = token.value
-        }
-    elseif token.type == "KEYWORD" and (token.value == "true" or token.value == "false" or token.value == "nil") then
-        self:advance()
-        local value = token.value
-        if value == "true" then value = true
-        elseif value == "false" then value = false
-        else value = nil end
-        
-        return {
-            type = ASTNode.LITERAL,
-            value = value,
-            raw = token.value
-        }
-    elseif token.type == "IDENTIFIER" then
-        local name = token.value
-        self:advance()
-        
-        -- Check for function call
-        if self:match("DELIMITER") and self:peek().value == "(" then
-            self:advance() -- consume '('
-            
-            local args = {}
-            while not (self:match("DELIMITER") and self:peek().value == ")") do
-                local arg = self:parseExpression()
-                table.insert(args, arg)
-                
-                if self:match("DELIMITER") and self:peek().value == "," then
-                    self:advance()
-                end
-            end
-            
-            self:consume("DELIMITER") -- consume ')'
-            
-            return {
-                type = ASTNode.FUNCTION_CALL,
-                callee = {
-                    type = ASTNode.IDENTIFIER,
-                    name = name
-                },
-                arguments = args
-            }
-        end
-        
-        return {
-            type = ASTNode.IDENTIFIER,
-            name = name
-        }
-    elseif token.type == "DELIMITER" and token.value == "(" then
-        self:advance() -- consume '('
-        local expr = self:parseExpression()
-        self:consume("DELIMITER") -- consume ')'
-        return expr
-    elseif token.type == "DELIMITER" and token.value == "{" then
-        return self:parseTableLiteral()
-    elseif token.type == "OPERATOR" and (token.value == "-" or token.value == "not") then
-        local op = token.value
-        self:advance()
-        local operand = self:parsePrimary()
+        local operand = self:parseExpression(UNARY_PRECEDENCE)
         return {
             type = ASTNode.UNARY_EXPRESSION,
-            operator = op,
+            operator = token.value,
             operand = operand
         }
     end
-    
-    error("Unexpected token: " .. token.type .. " (" .. tostring(token.value) .. ")")
+
+    if token.type == "NUMBER" then
+        self:advance()
+        return { type = ASTNode.LITERAL, value = tonumber(token.value), raw = token.value }
+    elseif token.type == "STRING" then
+        self:advance()
+        return { type = ASTNode.LITERAL, value = token.value, raw = token.value }
+    elseif token.type == "KEYWORD" and (token.value == "true" or token.value == "false" or token.value == "nil") then
+        self:advance()
+        local value = nil
+        if token.value == "true" then value = true elseif token.value == "false" then value = false end
+        return { type = ASTNode.LITERAL, value = value, raw = token.value }
+    elseif token.type == "DELIMITER" and token.value == "{" then
+        return self:parseTableLiteral()
+    end
+
+    -- Prefix expression: Name or parenthesized expression, followed by suffixes
+    local expr
+    if token.type == "IDENTIFIER" then
+        self:advance()
+        expr = { type = ASTNode.IDENTIFIER, name = token.value }
+    elseif token.type == "DELIMITER" and token.value == "(" then
+        self:advance()
+        expr = self:parseExpression()
+        self:expect("DELIMITER", ")")
+    else
+        error("Unexpected token: " .. token.type .. " (" .. tostring(token.value) .. ") at line " .. tostring(token.line))
+    end
+
+    while true do
+        if self:check("DELIMITER", ".") then
+            self:advance()
+            local name = self:consume("IDENTIFIER", "Expected field name after '.'").value
+            expr = {
+                type = ASTNode.MEMBER_EXPRESSION,
+                object = expr,
+                property = { type = ASTNode.LITERAL, value = name, raw = name }
+            }
+        elseif self:check("DELIMITER", "[") then
+            self:advance()
+            local key = self:parseExpression()
+            self:expect("DELIMITER", "]")
+            expr = { type = ASTNode.MEMBER_EXPRESSION, object = expr, property = key }
+        elseif self:check("DELIMITER", "(") then
+            expr = { type = ASTNode.FUNCTION_CALL, callee = expr, arguments = self:parseCallArguments() }
+        else
+            break
+        end
+    end
+
+    return expr
 end
 
 function Parser:parseTableLiteral()
-    self:consume("DELIMITER") -- consume '{'
-    
-    local elements = {}
-    
-    while not (self:match("DELIMITER") and self:peek().value == "}") do
-        local element = self:parseExpression()
-        table.insert(elements, element)
-        
-        if self:match("DELIMITER") and self:peek().value == "," then
+    self:expect("DELIMITER", "{")
+
+    local elements = {}  -- positional values
+    local fields = {}    -- keyed entries: { key = <expr>, value = <expr> }
+
+    while not self:check("DELIMITER", "}") do
+        local token, nextToken = self:peek(), self:peek(1)
+        if token.type == "IDENTIFIER" and nextToken and nextToken.type == "OPERATOR" and nextToken.value == "=" then
+            self:advance(); self:advance()
+            table.insert(fields, {
+                type = "TableField",
+                key = { type = ASTNode.LITERAL, value = token.value, raw = token.value },
+                value = self:parseExpression()
+            })
+        elseif self:check("DELIMITER", "[") then
             self:advance()
+            local key = self:parseExpression()
+            self:expect("DELIMITER", "]")
+            self:expect("OPERATOR", "=")
+            table.insert(fields, { type = "TableField", key = key, value = self:parseExpression() })
+        else
+            table.insert(elements, self:parseExpression())
+        end
+
+        if self:check("DELIMITER", ",") or self:check("DELIMITER", ";") then
+            self:advance()
+        elseif not self:check("DELIMITER", "}") then
+            error("Expected ',' or '}' in table constructor")
         end
     end
-    
-    self:consume("DELIMITER") -- consume '}'
-    
+
+    self:expect("DELIMITER", "}")
+
     return {
         type = ASTNode.TABLE_LITERAL,
-        elements = elements
+        elements = elements,
+        fields = fields
     }
 end
 

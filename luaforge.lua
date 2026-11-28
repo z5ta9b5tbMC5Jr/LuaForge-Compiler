@@ -109,7 +109,7 @@ local function parse_args(args)
         end
         
         local input_file = args[2]
-        local output_file = input_file:gsub("\.lua$", ".luac")
+        local output_file = input_file:gsub("%.lua$", ".luac")
         local options = {
             optimization_level = 0,
             debug_info = false

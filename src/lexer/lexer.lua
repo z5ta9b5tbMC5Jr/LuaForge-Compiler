@@ -231,7 +231,7 @@ function Lexer:tokenize()
             self:advance()
         
         -- Single-character operators
-        elseif char:match("[+%-*/%^<>=]") then
+        elseif char:match("[+%-*/%%%^<>=#]") then
             table.insert(tokens, self:create_token(TokenType.OPERATOR, char, start_line, start_column))
             self:advance()
         
